@@ -1,78 +1,74 @@
-# Porty
+![Porty – Your dev servers in the macOS menu bar. The popup groups local servers by project and branch.](docs/porty.png)
 
-Porty shows local development servers in the macOS menu bar. See which Git branch owns a port, open the app in your browser, or stop a frontend without taking down its API.
+<p align="center">
+  <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
+  <a href="docs/mcp.md">MCP setup</a> &nbsp; · &nbsp;
+  <a href="CONTRIBUTING.md">Contributing</a> &nbsp; · &nbsp;
+  <a href="LICENSE">AGPLv3</a>
+</p>
 
-Press **Control + Option + P** or click the Porty menu bar icon. Press Escape to close the popup.
+**Which branch is running on port 5173?** Press <kbd>⌃ Control</kbd> + <kbd>⌥ Option</kbd> + <kbd>P</kbd> to find out. Porty groups local servers by repository and Git worktree, so you can open a preview, restart its frontend or stop an old API without hunting through terminals.
 
-- Group frontends and APIs by repository and Git worktree.
-- Review running servers on merged branches and stop them together with the broom button.
-- Connect an AI coding assistant through the local Model Context Protocol (MCP) server.
-- Choose light, dark or system appearance in Settings.
+## Quick start
 
-Porty uses Rust, GPUI and AppKit. It currently supports macOS only.
-
-## Run from source
-
-Install stable Rust and Xcode, then run `cargo run --locked`. To make a locally signed app bundle, run the following from the project directory.
+You'll need macOS, Xcode and [stable Rust](https://rustup.rs/). Build and open the app from Terminal.
 
 ```sh
+git clone https://github.com/ryan-a-git/Porty.git
+cd Porty
 ./scripts/package.sh
 open target/Porty.app
 ```
 
-The bundle uses an ad hoc signature for local use. It has no Developer ID signature or notarization.
+Click the **Porty** icon in the menu bar. Already running a dev server? Give it a few seconds to appear. Otherwise, choose **Add project** and select a trusted folder with a `package.json` and a `dev` script.
 
-## Manage projects
+For development, run `cargo run --locked`. The packaging script creates a locally signed app without Apple notarization.
 
-Choose **Add project** and select a trusted folder with a package.json and a dev script. Porty runs that script with npm, pnpm, Yarn or Bun. It checks the packageManager field and local lockfiles. The package manager and runtime must be on Porty's PATH. Launch from Terminal if you rely on a shell version manager.
+## From the menu bar
 
-Click a port to open it over HTTP on localhost. Click Remove beside a stopped project to forget it. Quitting from the popup stops servers Porty started.
+| To do this | Use |
+| --- | --- |
+| Open a running app | Click its port to visit `http://localhost:<port>`. |
+| Restart one service | Toggle it off and back on. The other services keep running. |
+| Clean up after a merge | Click the broom, review the branches and ports, then confirm to stop the listed servers. |
+| Find a stopped worktree | Choose **Show stopped servers on merged branches**. Running servers always stay visible. |
+| Change appearance | Open **Settings** and choose System, Light or Dark. |
+| Hide the popup | Press <kbd>Esc</kbd>. **Quit** also stops servers launched by Porty. |
 
-Porty checks TCP listeners every three seconds using macOS lsof. It groups common development runtimes by working directory and looks for project files there. A listener may be missing if it runs in a container, uses a custom executable or changes directories. Porty assumes HTTP and cannot tell whether a listener is ready to serve requests.
+## Connect your coding assistant
 
-Porty groups Git worktrees under the main repository name. Each row shows the branch, service and listening port. Switch a detected server off to remember it and stop its listener. Switch it on to run the package dev script or a recognized Node or Bun script with a numeric --port argument. Porty retains numeric port variables. Other shell settings and custom launch flags may need to be supplied again. If several processes share a folder or Porty cannot identify a restart command, use the original terminal.
+Porty includes a local [Model Context Protocol server](docs/mcp.md). Open **Settings → MCP connections** to add Codex or Claude Code, or copy the configuration for another client.
 
-Every 30 seconds Porty checks local Git history and cached origin references. Running servers always stay visible. Porty hides only stopped servers on clean, merged branches. Choose **Show stopped servers on merged branches** to see them again. Porty does not fetch remote changes, and squash merges may remain visible.
+> Which branch is serving port 5173? Open its frontend and leave the API running.
 
-## Connect an MCP client
+The assistant can list servers, open ports, start saved projects and stop servers Porty launched. Move Porty to its permanent location before connecting. Clients store the path to the executable.
 
-Keep Porty running. Open **Settings → MCP connections** and choose **Add connection** for Codex or Claude Code. The corresponding CLI must be installed. For other clients, select **Copy MCP config**. Move the app to its permanent location before connecting, since clients store its absolute path.
+<details>
+<summary><strong>How discovery, restarts and merge detection work</strong></summary>
 
-If you moved Porty.app to Applications, use this stdio configuration. Otherwise replace the command with the absolute path to your executable.
+Porty checks local TCP listeners with `lsof` every three seconds. It matches common development runtimes to their working directories. Containers, custom runtimes and processes that change directories can escape detection. A listening port doesn't guarantee the app is ready.
 
-```json
-{
-  "mcpServers": {
-    "porty": {
-      "command": "/Applications/Porty.app/Contents/MacOS/porty",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+For JavaScript projects, Porty selects npm, pnpm, Yarn or Bun using package metadata and lockfiles. If your runtime depends on a shell version manager, launch Porty from Terminal so it inherits your PATH.
 
-Call `list` to get project paths and ports. Pass a returned absolute `path` to `start`, `stop` or `open`. You can pass a numeric `port` to `open`. Start and stop return when Porty accepts the request. Call `list` again to check the result.
+When you switch off an external server, Porty remembers its project. It can restart a package's dev script or a recognized Node or Bun script with a numeric `--port` argument. It retains numeric port variables. Custom flags and other environment settings may differ on restart. Use the original terminal if multiple listeners share a folder or Porty can't identify the restart command.
 
-Only add or toggle projects whose scripts you trust. MCP can stop only servers started by Porty. Local processes running as your user can request that Porty start saved projects. Porty stores project paths, the local socket and combined server output in `~/Library/Application Support/Porty/`. The log may contain sensitive output and currently has no rotation.
+Every 30 seconds, Porty checks local Git history and cached origin references. It doesn't fetch remote changes. Squash merges may go undetected. The broom rechecks each target before stopping it and leaves your branches and files intact.
 
-## Development
+</details>
 
-Install Node.js and npm for the disposable server tests. Run these commands on macOS from the repository root.
+<details>
+<summary><strong>What Porty stores on your Mac</strong></summary>
 
-```sh
-cargo fmt --check
-cargo test --locked
-./scripts/package.sh
-codesign --verify --strict target/Porty.app
-python3 tests/smoke.py target/Porty.app/Contents/MacOS/porty
-```
+Porty keeps project paths, port settings, appearance preferences, a Unix socket and server logs in `~/Library/Application Support/Porty/`. Server logs can contain secrets and currently have no size limit. Review them before sharing.
 
-The smoke test launches a temporary Porty instance with an isolated project registry and starts a Node server on a free port. The client setup test stays disabled by default because it writes MCP configuration.
+Local processes running as your user can request that Porty start saved projects. Only add or toggle projects whose scripts you trust.
 
-When reporting a problem, include your macOS version, package manager, framework and steps to reproduce it. Remove private paths, project names and credentials from screenshots and logs.
+</details>
+
+## Contributing
+
+Porty is built with Rust, [GPUI](https://gpui.rs/) and AppKit. See the [contributing guide](CONTRIBUTING.md) for local checks and bug reports.
 
 ## License
 
-Copyright (c) 2026 Porty contributors.
-
-Porty is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+Copyright © 2026 Porty contributors. Licensed under the [GNU Affero General Public License v3.0 only](LICENSE).
