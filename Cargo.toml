@@ -1,0 +1,23 @@
+[package]
+name = "porty"
+version = "0.1.0"
+edition = "2024"
+description = "Manage local development servers and Git worktrees from the macOS menu bar."
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+async-channel = "2"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+strip = true
+lto = "thin"

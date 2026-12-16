@@ -1,0 +1,14 @@
+/target/
+.DS_Store
+.env
+.env.*
+!.env.example
+*.log
+*.p12
+*.p8
+*.mobileprovision
+*.dmg
+*.app/
+.idea/
+.vscode/
+__pycache__/
