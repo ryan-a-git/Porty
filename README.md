@@ -1,9 +1,16 @@
+<p align="center">
+  <a href="https://github.com/ryan-a-git/Porty/releases/tag/v0.0.1"><img alt="Release v0.0.1" src="https://img.shields.io/badge/release-v0.0.1-20865c?style=flat-square"></a>
+  <img alt="macOS · Apple Silicon" src="https://img.shields.io/badge/macOS-Apple%20Silicon-20242a?style=flat-square&amp;logo=apple&amp;logoColor=white">
+  <a href="https://github.com/ryan-a-git/Porty/actions/workflows/macOS.yml"><img alt="macOS build" src="https://github.com/ryan-a-git/Porty/actions/workflows/macOS.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="AGPL v3 only" src="https://img.shields.io/badge/license-AGPLv3-6554aa?style=flat-square"></a>
+</p>
+
 ![Porty – Your dev servers in the macOS menu bar. The popup groups local servers by project and branch.](docs/porty.png)
 
 <p align="center">
   <a href="#quick-start"><strong>Quick start</strong></a> &nbsp; · &nbsp;
   <a href="docs/mcp.md">MCP setup</a> &nbsp; · &nbsp;
-  <a href="CONTRIBUTING.md">Contributing</a> &nbsp; · &nbsp;
+  <a href="#issues-and-pull-requests">Issues &amp; PRs</a> &nbsp; · &nbsp;
   <a href="LICENSE">AGPLv3</a>
 </p>
 
@@ -11,7 +18,16 @@
 
 ## Quick start
 
-You'll need macOS, Xcode and [stable Rust](https://rustup.rs/). Build and open the app from Terminal.
+[**Download Porty v0.0.1 for Apple Silicon**](https://github.com/ryan-a-git/Porty/releases/download/v0.0.1/Porty-0.0.1-arm64.dmg)
+
+Open the disk image, drag **Porty** into **Applications**, then launch it. Look for the Porty icon in the menu bar.
+
+Already running a dev server? Give it a few seconds to appear. Otherwise, choose **Add project** and select a trusted folder with a `package.json` and a `dev` script.
+
+<details>
+<summary>Build from source</summary>
+
+Install Xcode and [stable Rust](https://rustup.rs/), then run these commands in Terminal.
 
 ```sh
 git clone https://github.com/ryan-a-git/Porty.git
@@ -20,9 +36,9 @@ cd Porty
 open target/Porty.app
 ```
 
-Click the **Porty** icon in the menu bar. Already running a dev server? Give it a few seconds to appear. Otherwise, choose **Add project** and select a trusted folder with a `package.json` and a `dev` script.
+For development, run `cargo run --locked`. The local packaging script uses an ad hoc signature.
 
-For development, run `cargo run --locked`. The packaging script creates a locally signed app without Apple notarization.
+</details>
 
 ## From the menu bar
 
@@ -65,9 +81,11 @@ Local processes running as your user can request that Porty start saved projects
 
 </details>
 
-## Contributing
+## Issues and pull requests
 
-Porty is built with Rust, [GPUI](https://gpui.rs/) and AppKit. See the [contributing guide](CONTRIBUTING.md) for local checks and bug reports.
+I built Porty for my own use and I'm sharing it so anyone can use it. You can open issues and pull requests, but I decide what to review, fix or merge. I don't promise a response, bug fixes or ongoing maintenance.
+
+[Local checks and bug reports](CONTRIBUTING.md)
 
 ## License
 

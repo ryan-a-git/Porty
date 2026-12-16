@@ -1,6 +1,8 @@
-# Contributing to Porty
+# Issues and pull requests
 
-Start with the [build instructions](README.md#quick-start). Keep changes focused and include a regression test for bug fixes where practical.
+I built Porty for my own use and I'm sharing it so anyone can use it. You can open issues and pull requests, but I decide what to review, fix or merge. I don't promise a response, bug fixes or ongoing maintenance.
+
+If you plan a large change, consider opening an issue first.
 
 ## Local checks
 

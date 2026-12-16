@@ -1,6 +1,6 @@
 [package]
 name = "porty"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 description = "Manage local development servers and Git worktrees from the macOS menu bar."
 publish = false
