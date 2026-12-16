@@ -51,7 +51,7 @@ For development, run `cargo run --locked`. The local packaging script uses an ad
 | Change appearance | Open **Settings** and choose System, Light or Dark. |
 | Hide the popup | Press <kbd>Esc</kbd>. **Quit** also stops servers launched by Porty. |
 
-## Connect your coding assistant
+## Connect your agent
 
 Porty includes a local [Model Context Protocol server](docs/mcp.md). Open **Settings → MCP connections** to add Codex or Claude Code, or copy the configuration for another client.
 
