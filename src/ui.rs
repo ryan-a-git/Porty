@@ -1,8 +1,10 @@
-use crate::settings::{self, Mode};
+use crate::clients::{self, Client, Status};
+use crate::install;
+use crate::settings::{Mode, Prefs};
 use crate::{Row, Snapshot, request, select_folder};
 use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, Hsla, SharedString, Window, div, img, prelude::*,
-    px, rgb, rgba,
+    AnyElement, BoxShadow, Context, Div, ElementId, FontWeight, Hsla, SharedString, Stateful,
+    Window, div, img, prelude::*, px, rgb, rgba,
 };
 use gpui::{ClipboardItem, ImageSource, StyledImage, WindowAppearance};
 use std::time::{Duration, Instant};
@@ -107,16 +109,37 @@ pub struct Panel {
     sweep_targets: Vec<Row>,
     closing: Vec<usize>,
     progress: f32,
-    mode: Mode,
+    prefs: Prefs,
     notice: String,
     busy: bool,
+    exe: String,
+    setup: Option<Setup>,
+    clients: Vec<(Client, Status)>,
+    scanned: bool,
+    picked: Vec<Client>,
+    results: Vec<(Client, Result<(), String>)>,
+}
+
+/// A client action that runs off the main thread.
+type Job = fn(Client, &str) -> Result<(), String>;
+
+/// First-launch steps.
+pub enum Setup {
+    /// Running outside Applications. Carries the bundle to copy.
+    Move(std::path::PathBuf),
+    Connect,
 }
 impl Panel {
     pub fn new(
         shortcut: bool,
         stream: async_channel::Receiver<Snapshot>,
+        exe: String,
+        setup: Option<Setup>,
         cx: &mut Context<Self>,
     ) -> Self {
+        if matches!(setup, Some(Setup::Connect)) {
+            scan(exe.clone(), cx);
+        }
         cx.spawn(async move |view, cx| {
             while let Ok((rows, message)) = stream.recv().await {
                 let Ok(animate) = view.update(cx, |panel, cx| {
@@ -177,9 +200,15 @@ impl Panel {
             sweep_targets: vec![],
             closing: vec![],
             progress: 0.,
-            mode: Mode::load(),
+            prefs: Prefs::load(),
             notice: String::new(),
             busy: false,
+            exe,
+            setup,
+            clients: vec![],
+            scanned: false,
+            picked: vec![],
+            results: vec![],
         }
     }
 }
@@ -625,7 +654,7 @@ fn keycap(label: &'static str, rgb: Palette) -> impl IntoElement {
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rgb: Palette = match self.mode {
+        let rgb: Palette = match self.prefs.mode {
             Mode::Light => light,
             Mode::System
                 if matches!(
@@ -640,9 +669,16 @@ impl Render for Panel {
         if !self.sweep_targets.is_empty() {
             return self.sweep_view(rgb, cx).into_any_element();
         }
+        if self.setup.is_some() {
+            unsafe {
+                porty_height(620.);
+            }
+
+            return self.setup_view(rgb, cx).into_any_element();
+        }
         if self.settings_open {
             unsafe {
-                porty_height(500.);
+                porty_height(560.);
             }
             return self.settings_view(rgb, cx).into_any_element();
         }
@@ -777,6 +813,7 @@ impl Render for Panel {
                                             .on_click(cx.listener(|panel, _, _, cx| {
                                                 panel.settings_open = true;
                                                 panel.notice.clear();
+                                                panel.rescan(cx);
                                                 cx.notify()
                                             })),
                                     ),
@@ -910,24 +947,385 @@ impl Render for Panel {
     }
 }
 
-impl Panel {
-    fn settings_view(&self, rgb: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let button = move |id: &'static str, label: &'static str| {
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, rgb: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .px_3()
+        .h(px(30.))
+        .rounded(px(7.))
+        .bg(rgb(RAISED))
+        .shadow(raised(rgb))
+        .text_size(px(13.))
+        .hover(move |s| s.bg(rgb(RAISED_HOVER)))
+        .child(label.into())
+}
+
+fn primary(button: Stateful<Div>, rgb: Palette, enabled: bool) -> Stateful<Div> {
+    let b = button
+        .bg(rgb(GREEN))
+        .text_color(rgb(BASE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(move |s| s.bg(rgb(GREEN)));
+    if enabled {
+        b
+    } else {
+        b.opacity(0.5).cursor_default()
+    }
+}
+
+fn checkbox(checked: bool, rgb: Palette) -> Div {
+    div()
+        .flex_none()
+        .size(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_size(px(11.))
+        .font_weight(FontWeight::BOLD)
+        .map(|s| {
+            if checked {
+                s.bg(rgb(GREEN)).text_color(rgb(BASE)).child("✓")
+            } else {
+                s.bg(rgb(RAISED)).shadow(raised(rgb))
+            }
+        })
+}
+
+/// The status line under a client: what happened on the last action, else its current state.
+fn client_state(status: &Status, result: Option<&Result<(), String>>) -> Option<(String, u32)> {
+    match result {
+        Some(Ok(())) => return Some(("Connected".into(), GREEN)),
+        Some(Err(e)) => return Some((e.clone(), RED)),
+        None => {}
+    }
+    match status {
+        Status::Connected => Some(("Connected".into(), GREEN)),
+        Status::Outdated => Some(("Old location".into(), YELLOW)),
+        Status::NotConnected => None,
+        Status::Unreadable(e) => Some((e.clone(), RED)),
+    }
+}
+
+/// A client's name with its state beside it. Errors are long, so they go on their own line.
+fn client_text(label: &'static str, state: Option<(String, u32)>, rgb: Palette) -> Div {
+    let (inline, below) = match state {
+        Some((text, RED)) => (None, Some(text)),
+        other => (other, None),
+    };
+    let small =
+        |text: String, color: u32| div().text_size(px(12.)).text_color(rgb(color)).child(text);
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
             div()
-                .id(id)
                 .flex()
                 .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .px_3()
-                .h(px(30.))
-                .rounded(px(7.))
-                .bg(rgb(RAISED))
-                .shadow(raised(rgb))
-                .text_size(px(13.))
-                .hover(move |s| s.bg(rgb(RAISED_HOVER)))
+                .gap_2()
                 .child(label)
+                .when_some(inline, |s, (text, color)| s.child(small(text, color))),
+        )
+        .when_some(below, |s, text| s.child(small(text, RED)))
+}
+
+fn header(title: &'static str, rgb: Palette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .justify_between()
+        .items_center()
+        .px_4()
+        .h(px(58.))
+        .bg(rgb(HEADER))
+        .border_b_1()
+        .border_color(rgb(HAIRLINE))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .child(title),
+        )
+}
+
+fn scan(exe: String, cx: &mut Context<Panel>) {
+    let task = cx
+        .background_executor()
+        .spawn(async move { clients::scan(&exe) });
+    cx.spawn(async move |view, cx| {
+        let found = task.await;
+        let _ = view.update(cx, |panel, cx| {
+            if !panel.scanned {
+                panel.picked = found
+                    .iter()
+                    .filter(|(_, s)| matches!(s, Status::NotConnected | Status::Outdated))
+                    .map(|(c, _)| *c)
+                    .collect();
+            }
+            panel.clients = found;
+            panel.scanned = true;
+            cx.notify()
+        });
+    })
+    .detach();
+}
+
+impl Panel {
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        scan(self.exe.clone(), cx);
+    }
+
+    /// Runs `job` for each client off the main thread, then records the results and rescans.
+    fn apply(&mut self, targets: Vec<Client>, job: Job, cx: &mut Context<Self>) {
+        if self.busy || targets.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.notice.clear();
+        cx.notify();
+        let exe = self.exe.clone();
+        let task = cx.background_executor().spawn(async move {
+            targets
+                .into_iter()
+                .map(|c| (c, job(c, &exe)))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |view, cx| {
+            let results = task.await;
+            let _ = view.update(cx, |panel, cx| {
+                panel.busy = false;
+                for (client, result) in results {
+                    panel.results.retain(|(c, _)| *c != client);
+                    panel.results.push((client, result));
+                }
+                panel.rescan(cx);
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    fn finish_setup(&mut self, cx: &mut Context<Self>) {
+        self.prefs.setup_done = true;
+        self.setup = None;
+        self.results.clear();
+        self.notice = match self.prefs.save() {
+            Ok(()) => String::new(),
+            Err(e) => format!("Couldn’t save settings: {e}"),
         };
+        cx.notify();
+    }
+
+    fn copy_config(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(clients::config(&self.exe)));
+        self.notice = "Copied the config for other MCP clients.".into();
+        cx.notify();
+    }
+
+    fn setup_view(&self, rgb: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shell = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BASE))
+            .text_color(rgb(TEXT))
+            .text_size(px(14.));
+        let body = div().flex_1().min_h_0().flex().flex_col().gap_3().p_4();
+        let text = |t: &'static str| div().text_size(px(13.)).text_color(rgb(MUTED)).child(t);
+        let footer = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .bg(rgb(FOOTER))
+            .border_t_1()
+            .border_color(rgb(HAIRLINE));
+        let notice = div()
+            .text_size(px(12.))
+            .text_color(rgb(RED))
+            .child(self.notice.clone());
+        match self.setup.as_ref().expect("setup_view runs during setup") {
+            Setup::Move(bundle) => {
+                let bundle = bundle.clone();
+                let busy = self.busy;
+                shell
+                    .child(header("Welcome to Porty", rgb))
+                    .child(
+                        body.child(div().font_weight(FontWeight::SEMIBOLD).child("Move Porty to Applications"))
+                            .child(text("Your agents save the path to Porty when you connect them, so Porty needs a permanent home first. Porty copies itself to Applications and reopens from there."))
+                            .child(notice),
+                    )
+                    .child(
+                        footer
+                            .child(button("later", "Not now", rgb).on_click(cx.listener(|panel, _, _, cx| {
+                                panel.setup = Some(Setup::Connect);
+                                panel.notice.clear();
+                                panel.rescan(cx);
+                                cx.notify()
+                            })))
+                            .child(
+                                primary(button("move", if busy { "Moving…" } else { "Move to Applications" }, rgb), rgb, !busy)
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        if panel.busy {
+                                            return;
+                                        }
+                                        panel.busy = true;
+                                        cx.notify();
+                                        let bundle = bundle.clone();
+                                        let task = cx.background_executor().spawn(async move {
+                                            let app = install::move_to_applications(&bundle)?;
+                                            install::relaunch_after_exit(&app)
+                                        });
+                                        cx.spawn(async move |view, cx| {
+                                            let result = task.await;
+                                            let _ = view.update(cx, |panel, cx| match result {
+                                                Ok(()) => request("quit", Default::default(), None),
+                                                Err(e) => {
+                                                    panel.busy = false;
+                                                    panel.notice = e;
+                                                    cx.notify()
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Setup::Connect => {
+                let done = !self.results.is_empty();
+                let mut list = div().flex().flex_col().gap(px(2.));
+                for (i, (client, status)) in self.clients.iter().enumerate() {
+                    let client = *client;
+                    let result = self
+                        .results
+                        .iter()
+                        .find(|(c, _)| *c == client)
+                        .map(|(_, r)| r);
+                    let connected = *status == Status::Connected;
+                    let checked = connected || self.picked.contains(&client);
+                    let selectable =
+                        !done && !connected && !matches!(status, Status::Unreadable(_));
+                    let state = client_state(status, result);
+                    list = list.child(
+                        div()
+                            .id(("client", i))
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .px_2()
+                            .py(px(6.))
+                            .rounded(px(7.))
+                            .when(selectable, |s| {
+                                s.cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(ROW_HOVER)))
+                                    .on_click(cx.listener(move |panel, _, _, cx| {
+                                        if let Some(at) =
+                                            panel.picked.iter().position(|c| *c == client)
+                                        {
+                                            panel.picked.remove(at);
+                                        } else {
+                                            panel.picked.push(client);
+                                        }
+                                        cx.notify()
+                                    }))
+                            })
+                            .child(div().mt(px(2.)).child(
+                                checkbox(checked, rgb).when(!selectable, |s| s.opacity(0.6)),
+                            ))
+                            .child(client_text(client.label(), state, rgb)),
+                    );
+                }
+                let picked = self
+                    .picked
+                    .iter()
+                    .filter(|c| {
+                        self.clients
+                            .iter()
+                            .any(|(k, s)| k == *c && *s != Status::Connected)
+                    })
+                    .count();
+                let found = if !self.scanned {
+                    text("Looking for agents…").into_any_element()
+                } else if self.clients.is_empty() {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(text("Porty didn’t find a supported agent. Paste this config into your MCP client’s settings."))
+                        .child(button("copy", "Copy MCP config", rgb).on_click(cx.listener(|panel, _, _, cx| panel.copy_config(cx))))
+                        .into_any_element()
+                } else {
+                    list.into_any_element()
+                };
+                let mut footer = footer;
+                let nothing_to_do = self.scanned
+                    && self
+                        .clients
+                        .iter()
+                        .all(|(_, s)| matches!(s, Status::Connected | Status::Unreadable(_)));
+                if done || nothing_to_do {
+                    footer = footer
+                        .when(done, |s| {
+                            s.child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .child("Restart open agents to load Porty."),
+                            )
+                        })
+                        .child(
+                            primary(button("finish", "Done", rgb), rgb, true)
+                                .on_click(cx.listener(|panel, _, _, cx| panel.finish_setup(cx))),
+                        );
+                } else {
+                    let ready = !self.busy && picked > 0;
+                    let label = match (self.busy, picked) {
+                        (true, _) => "Connecting…".to_string(),
+                        (false, 1) => "Connect 1 agent".to_string(),
+                        (false, n) => format!("Connect {n} agents"),
+                    };
+                    footer = footer
+                        .child(
+                            button("skip", "Skip", rgb)
+                                .on_click(cx.listener(|panel, _, _, cx| panel.finish_setup(cx))),
+                        )
+                        .child(
+                            primary(button("connect-all", label, rgb), rgb, ready).on_click(
+                                cx.listener(|panel, _, _, cx| {
+                                    let targets = panel.picked.clone();
+                                    panel.apply(targets, clients::connect, cx)
+                                }),
+                            ),
+                        );
+                }
+                shell
+                    .child(header("Connect your agents", rgb))
+                    .child(
+                        body.child(text("Porty adds itself to each agent’s MCP settings. Your agents can then list, open, start, restart and stop your dev servers while Porty runs."))
+                            .child(div().id("found").flex_1().min_h_0().overflow_y_scroll().child(found))
+                            .child(notice),
+                    )
+                    .child(footer)
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn settings_view(&self, rgb: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut modes = div().flex().gap_2();
         for (mode, name) in [
             (Mode::System, "System"),
@@ -935,77 +1333,93 @@ impl Panel {
             (Mode::Dark, "Dark"),
         ] {
             modes = modes.child(
-                button(name, name)
+                button(name, name, rgb)
                     .flex_1()
-                    .when(self.mode == mode, |s| {
+                    .when(self.prefs.mode == mode, |s| {
                         s.bg(rgb(GREEN))
                             .text_color(rgb(BASE))
                             .hover(move |s| s.bg(rgb(GREEN)))
                     })
                     .on_click(cx.listener(move |panel, _, _, cx| {
-                        panel.mode = mode;
-                        panel.notice = if mode.save().is_err() {
-                            "Couldn’t save appearance.".into()
-                        } else {
-                            String::new()
+                        panel.prefs.mode = mode;
+                        panel.notice = match panel.prefs.save() {
+                            Ok(()) => String::new(),
+                            Err(e) => format!("Couldn’t save appearance: {e}"),
                         };
                         cx.notify();
                     })),
             );
         }
-        let mut clients = div().flex().flex_col().gap_3();
-        for (client, label) in [("codex", "Codex"), ("claude", "Claude Code")] {
-            let mut add = button(client, "Add connection");
-            if self.busy {
-                add = add.opacity(0.5)
-            } else {
-                add = add.on_click(cx.listener(move |panel, _, _, cx| {
-                    if panel.busy {
-                        return;
-                    }
-                    panel.busy = true;
-                    panel.notice = format!("Checking {label}…");
-                    cx.notify();
-                    let task = cx
-                        .background_executor()
-                        .spawn(async move { settings::connect(client) });
-                    cx.spawn(async move |view, cx| {
-                        let notice = task.await;
-                        let _ = view.update(cx, |panel, cx| {
-                            panel.notice = notice;
-                            panel.busy = false;
-                            cx.notify()
-                        });
-                    })
-                    .detach();
-                }));
-            }
-            clients = clients.child(
+        let mut list = div().flex().flex_col().gap_3();
+        if !self.scanned {
+            list = list.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED))
+                    .child("Looking for agents…"),
+            );
+        } else if self.clients.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(MUTED))
+                    .child("No supported agents found."),
+            );
+        }
+        for (i, (client, status)) in self.clients.iter().enumerate() {
+            let client = *client;
+            let result = self
+                .results
+                .iter()
+                .find(|(c, _)| *c == client)
+                .map(|(_, r)| r);
+            let action: Option<(&str, Job)> = match status {
+                Status::NotConnected => Some(("Connect", clients::connect)),
+                Status::Outdated => Some(("Update", clients::connect)),
+                Status::Connected => Some(("Remove", clients::disconnect)),
+                Status::Unreadable(_) => None,
+            };
+            list = list.child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(label)
-                    .child(add),
+                    .gap_3()
+                    .child(client_text(
+                        client.label(),
+                        client_state(status, result),
+                        rgb,
+                    ))
+                    .when_some(action, |s, (label, job)| {
+                        let busy = self.busy;
+                        s.child(
+                            button(("client-action", i), label, rgb)
+                                .when(busy, |b| b.opacity(0.5))
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    panel.apply(vec![client], job, cx)
+                                })),
+                        )
+                    }),
             );
         }
         div().size_full().flex().flex_col().bg(rgb(BASE)).text_color(rgb(TEXT)).text_size(px(14.))
-        .child(div().flex().justify_between().items_center().p_4().bg(rgb(HEADER)).border_b_1().border_color(rgb(HAIRLINE))
-            .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child("Settings"))
-            .child(button("done","Done").on_click(cx.listener(|panel,_,_,cx|{panel.settings_open=false;cx.notify()}))))
-        .child(div().flex().flex_col().p_4().gap_3()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Appearance")).child(modes)
-            .child(div().my_1().h(px(1.)).bg(rgb(HAIRLINE)))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("MCP connections"))
-            .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child("Let your coding assistant list, open, start and stop servers while Porty is running."))
-            .child(clients)
-            .child(button("copy","Copy MCP config").on_click(cx.listener(|panel,_,_,cx|{
-                panel.notice=match settings::config(){
-                    Ok(config)=>{cx.write_to_clipboard(ClipboardItem::new_string(config));"Copied the config for other MCP clients.".into()},
-                    Err(_)=>"Couldn’t locate Porty.".into()
-                };cx.notify()
-            })))
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(self.notice.clone())))
+            .child(header("Settings", rgb).child(button("done", "Done", rgb).on_click(cx.listener(|panel, _, _, cx| {
+                panel.settings_open = false;
+                panel.results.clear();
+                cx.notify()
+            }))))
+            .child(
+                div().id("settings-body").flex_1().min_h_0().overflow_y_scroll().child(
+                    div().flex().flex_col().p_4().gap_3()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Appearance"))
+                        .child(modes)
+                        .child(div().my_1().h(px(1.)).bg(rgb(HAIRLINE)))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("MCP connections"))
+                        .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child("Let your agents list, open, start, restart and stop servers while Porty is running. Restart an agent after connecting it."))
+                        .child(list)
+                        .child(button("copy", "Copy MCP config for another client", rgb).on_click(cx.listener(|panel, _, _, cx| panel.copy_config(cx))))
+                        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(self.notice.clone())),
+                ),
+            )
     }
 }
 

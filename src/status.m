@@ -133,6 +133,10 @@ bool install_status(void *view) {
         RegisterEventHotKey(kVK_ANSI_P, controlKey | optionKey, key, GetApplicationEventTarget(), 0, &shortcut) == noErr;
 }
 
+void show_panel(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ if (!panel.isVisible) toggle(); });
+}
+
 void select_folder(void) {
     dispatch_async(dispatch_get_main_queue(), ^{ show_picker(); });
 }

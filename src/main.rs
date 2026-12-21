@@ -1,4 +1,7 @@
+mod clients;
 mod icons;
+mod install;
+mod jsonc;
 mod mcp;
 mod repo;
 mod servers;
@@ -24,6 +27,7 @@ use std::{
 unsafe extern "C" {
     fn install_status(view: *mut c_void) -> bool;
     fn select_folder();
+    fn show_panel();
 }
 struct Request {
     sweep: Option<Vec<Row>>,
@@ -135,6 +139,37 @@ fn worker(
     }
 }
 
+/// `porty agents [connect|remove]`: lists, connects or removes every detected MCP client.
+fn agents(action: Option<&str>) -> i32 {
+    let exe = std::env::current_exe().expect("the running binary has a path");
+    let exe = exe.to_string_lossy();
+    let job: fn(clients::Client, &str) -> Result<(), String> = match action {
+        None => {
+            for (client, status) in clients::scan(&exe) {
+                println!("{}: {status:?}", client.label());
+            }
+            return 0;
+        }
+        Some("connect") => clients::connect,
+        Some("remove") => clients::disconnect,
+        Some(other) => {
+            eprintln!("Unknown action “{other}”. Use: porty agents [connect|remove]");
+            return 2;
+        }
+    };
+    let mut failed = 0;
+    for (client, _) in clients::scan(&exe) {
+        match job(client, &exe) {
+            Ok(()) => println!("{}: done", client.label()),
+            Err(e) => {
+                failed += 1;
+                eprintln!("{}: {e}", client.label());
+            }
+        }
+    }
+    i32::from(failed > 0)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let home = std::env::var("HOME")?;
     let dir = PathBuf::from(&home).join("Library/Application Support/Porty");
@@ -142,6 +177,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         mcp::run(&socket);
         return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("agents") {
+        std::process::exit(agents(std::env::args().nth(2).as_deref()));
     }
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -165,6 +203,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (updates, stream) = async_channel::unbounded();
     thread::spawn(move || worker(state, rx, updates));
     thread::spawn(move || mcp::listen(listener));
+    let exe = std::env::current_exe()?;
+    let location = install::location(&exe);
+    let exe = exe.to_string_lossy().into_owned();
+    if matches!(location, install::Location::Installed) {
+        // Porty moved or was reinstalled: point clients that already use it at this copy.
+        let exe = exe.clone();
+        thread::spawn(move || {
+            for (client, result) in clients::repair(&exe) {
+                if let Err(e) = result {
+                    eprintln!("Couldn’t update Porty in {}: {e}", client.label());
+                }
+            }
+        });
+    }
+    let setup = (!settings::Prefs::load().setup_done).then_some(match location {
+        install::Location::Elsewhere(bundle) => ui::Setup::Move(bundle),
+        _ => ui::Setup::Connect,
+    });
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(400.), px(500.)), cx);
         cx.open_window(
@@ -185,7 +241,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     unreachable!()
                 };
                 let shortcut = unsafe { install_status(handle.ns_view.as_ptr()) };
-                cx.new(move |cx| ui::Panel::new(shortcut, stream, cx))
+                if setup.is_some() {
+                    unsafe { show_panel() };
+                }
+                cx.new(move |cx| ui::Panel::new(shortcut, stream, exe, setup, cx))
             },
         )
         .detach_and_log_err(cx);
