@@ -53,11 +53,11 @@ For development, run `cargo run --locked`. The local packaging script uses an ad
 
 ## Connect your agent
 
-Porty includes a local [Model Context Protocol server](docs/mcp.md). Open **Settings → MCP connections** to add Codex or Claude Code, or copy the configuration for another client.
+Porty includes a local [Model Context Protocol server](docs/mcp.md). On first launch it moves itself to Applications and connects the agents it finds: Claude Code, Codex, Claude Desktop, Cursor, Windsurf, VS Code, Gemini CLI, opencode and Zed. Manage them later in **Settings → MCP connections**, or run `porty agents connect` from Terminal.
 
 > Which branch is serving port 5173? Open its frontend and leave the API running.
 
-The assistant can list servers, open ports, start saved projects and stop servers Porty launched. Move Porty to its permanent location before connecting. Clients store the path to the executable.
+The assistant can list servers, open ports, and start, restart and stop dev servers. If you move or reinstall Porty, it updates the path in every connected agent on its next launch.
 
 <details>
 <summary><strong>How discovery, restarts and merge detection work</strong></summary>
@@ -77,7 +77,7 @@ Every 30 seconds, Porty checks local Git history and cached origin references. I
 
 Porty keeps project paths, port settings, appearance preferences, a Unix socket and server logs in `~/Library/Application Support/Porty/`. Server logs can contain secrets and currently have no size limit. Review them before sharing.
 
-Local processes running as your user can request that Porty start saved projects. Only add or toggle projects whose scripts you trust.
+Local processes running as your user can ask Porty to start the dev script of any folder with a `package.json`.
 
 </details>
 

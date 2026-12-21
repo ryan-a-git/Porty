@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 
 def wait_for(predicate):
@@ -23,7 +24,18 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
     project.mkdir()
     (project / "package.json").write_text(json.dumps({"scripts": {"dev": "node index.js"}}))
     (project / "index.js").write_text(
-        "require('http').createServer((req,res)=>res.end('ok')).listen(0,'127.0.0.1');"
+        "require('http').createServer((req,res)=>res.end(String(process.pid))).listen(0,'127.0.0.1');"
+    )
+    # A project Porty hasn't saved, which `start` must save on its own.
+    unsaved = home / "unsaved"
+    unsaved.mkdir()
+    (unsaved / "package.json").write_text(json.dumps({"scripts": {"dev": "node index.js"}}))
+    (unsaved / "index.js").write_text((project / "index.js").read_text())
+    external = home / "external"
+    external.mkdir()
+    (external / "package.json").write_text(json.dumps({"scripts": {"dev": "node index.js"}}))
+    (external / "index.js").write_text(
+        "require('http').createServer((req,res)=>res.end('x')).listen(0,'127.0.0.1');"
     )
     data = home / "Library/Application Support/Porty"
     data.mkdir(parents=True)
@@ -43,25 +55,51 @@ with tempfile.TemporaryDirectory(dir="/tmp") as root:
         assert not result["isError"], result
         return json.loads(result["content"][0]["text"])
 
-    def row():
+    def row(path=project):
         assert app.poll() is None
-        return next(r for r in call("list") if r["path"] == str(project))
+        return next(r for r in call("list") if r["path"] == str(path))
+
+    def pid(url):
+        return urllib.request.urlopen(url, timeout=5).read().decode()
+
+    outside = None
 
     try:
         wait_for(lambda: (data / "porty.sock").exists())
-        assert rpc("initialize", protocolVersion="2025-11-25")["serverInfo"]["name"] == "porty"
-        assert {t["name"] for t in rpc("tools/list")["tools"]} == {"start", "stop", "open", "list"}
+        init = rpc("initialize", protocolVersion="2025-11-25")
+        assert init["serverInfo"]["name"] == "porty"
+        assert "instead of a shell" in init["instructions"]
+        assert {t["name"] for t in rpc("tools/list")["tools"]} == {"start", "stop", "restart", "open", "list"}
         assert row()["saved"] and not row()["managed"]
-        call("start", path=str(project))
-        wait_for(lambda: row()["ports"])
+        started = call("start", path=str(project))
+        assert started["ports"] and started["urls"], started
         assert row()["managed"]
         print("Porty detected the fixture on", row()["ports"], flush=True)
-        call("stop", path=str(project))
-        wait_for(lambda: not row()["managed"] and not row()["ports"])
-        print("MCP initialize, tools, list, start, discovery and stop passed")
+        assert call("start", path=str(project))["already_running"]
+        first = pid(started["urls"][0])
+        restarted = call("restart", path=str(project))
+        assert restarted["ports"], restarted
+        assert pid(restarted["urls"][0]) != first
+        assert call("stop", path=str(project))["stopped"]
+        assert not row()["managed"] and not row()["ports"]
+        fresh = call("start", path=str(unsaved))
+        assert fresh["ports"] and row(unsaved)["saved"], fresh
+        assert call("stop", path=str(unsaved))["stopped"]
+        # A server started outside Porty must survive restart.
+        outside = subprocess.Popen(
+            ["node", "index.js"],
+            cwd=external,
+        )
+        wait_for(lambda: any(r["path"] == str(external) and r["ports"] for r in call("list")))
+        refused = rpc("tools/call", name="restart", arguments={"path": str(external)})
+        assert refused["isError"] and outside.poll() is None, refused
+        print("MCP initialize, instructions, tools, start, restart, stop, auto-save and outside-server refusal passed")
     finally:
+        if outside:
+            outside.terminate()
         if app.poll() is None and (data / "porty.sock").exists():
-            rpc("tools/call", name="stop", arguments={"path": str(project)})
+            for path in (project, unsaved):
+                rpc("tools/call", name="stop", arguments={"path": str(path)})
         client.stdin.close()
         client.wait(timeout=5)
         if app.poll() is None:

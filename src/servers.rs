@@ -348,11 +348,34 @@ impl Manager {
             self.saved = next;
             return Ok(json!("Saved"));
         }
+        if op == "start" && !self.saved.iter().any(|p| p == path) {
+            // Starting a folder Porty doesn't know yet saves it first, so agents need no setup step.
+            self.action("add", path, None)?;
+            self.refresh();
+        }
         let row = self
             .rows
             .iter()
             .find(|r| r.path == path)
             .ok_or("Unknown project")?;
+        if op == "start" && !row.ports.is_empty() {
+            let ports = row
+                .ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return if row.managed {
+                Ok(json!({"already_running":true,"ports":row.ports}))
+            } else {
+                Err(format!(
+                    "A server started outside Porty is already listening on port {ports}. Stop it where it was started, then call start again."
+                ))
+            };
+        }
+        if op == "start" && row.managed {
+            return Err("The server is starting or stopping. Call list, then try again.".into());
+        }
         if op == "stop_external" && !row.managed {
             let pid = *row.listeners.first().ok_or("Server already stopped")?;
             if row.listeners.len() != 1 || row.ports.len() != 1 {
