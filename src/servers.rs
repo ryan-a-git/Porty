@@ -323,7 +323,11 @@ impl Manager {
             return Ok(json!(self.rows));
         }
         if matches!(op, "add" | "adopt" | "remove") {
-            let path = path.canonicalize().map_err(|e| e.to_string())?;
+            // Saved paths are already canonical, so a project whose folder was deleted can still be removed.
+            let path = match path.canonicalize() {
+                Err(_) if op == "remove" => path.to_path_buf(),
+                found => found.map_err(|e| e.to_string())?,
+            };
             let mut next = self.saved.clone();
             if op != "remove" {
                 if op == "add" {
@@ -378,18 +382,18 @@ impl Manager {
         }
         if op == "stop_external" && !row.managed {
             let pid = *row.listeners.first().ok_or("Server already stopped")?;
-            if row.listeners.len() != 1 || row.ports.len() != 1 {
+            // One process may listen on several ports (an app plus its HMR or API socket).
+            if row.listeners.len() != 1 {
                 return Err(
                     "Multiple listeners share this folder. Stop them in your terminal.".into(),
                 );
             }
             let ports = row.ports.clone();
-            let plan = restart_plan(pid, path, ports[0]);
+            let plan = restart_plan(pid, path, &ports);
             let live = listeners()?.remove(path).ok_or("Server already stopped")?;
             if live.pids != [pid] || live.ports != ports {
                 return Err("Server changed. Try again.".into());
             }
-            // Only an explicit click can adopt a project. MCP cannot stop arbitrary listeners.
             if plan.direct.is_none() {
                 package(path).map_err(
                     |_| "Porty couldn't identify a restart command. The server is still running.",
@@ -474,7 +478,7 @@ impl Manager {
 }
 
 // Retain numeric port settings and narrowly recognized launch arguments only.
-fn restart_plan(pid: i32, path: &Path, port: u16) -> Restart {
+fn restart_plan(pid: i32, path: &Path, ports: &[u16]) -> Restart {
     let mut result = Restart::default();
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut data = vec![0u8; 1024 * 1024];
@@ -503,7 +507,9 @@ fn restart_plan(pid: i32, path: &Path, port: u16) -> Restart {
         .map(String::from_utf8_lossy)
         .collect::<Vec<_>>();
     if let [exe, script, flag] = args.as_slice()
-        && flag.as_ref() == format!("--port={port}")
+        && let Some(&port) = ports
+            .iter()
+            .find(|p| flag.as_ref() == format!("--port={p}"))
     {
         let exe = PathBuf::from(exe.as_ref());
         if exe.is_absolute()
@@ -639,6 +645,26 @@ mod tests {
         }
     }
     #[test]
+    fn remove_project_whose_folder_was_deleted() {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("porty-remove-{}", std::process::id()));
+        let path = base.join("project");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("package.json"),
+            r#"{"scripts":{"dev":"node x.js"}}"#,
+        )
+        .unwrap();
+        let mut manager = Manager::new(base.clone()).unwrap();
+        manager.action("add", &path, None).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+        manager.action("remove", &path, None).unwrap();
+        assert!(manager.saved.is_empty());
+        fs::remove_dir_all(base).unwrap();
+    }
+    #[test]
     fn external_server_round_trip() {
         let path = std::env::temp_dir()
             .canonicalize()
@@ -652,7 +678,8 @@ mod tests {
         .unwrap();
         fs::write(
             path.join("server.js"),
-            "require('http').createServer().listen(+process.env.TEST_PORT,'127.0.0.1')",
+            // A second socket in the same process, like a dev server's HMR port.
+            "const h=require('http');h.createServer().listen(+process.env.TEST_PORT,'127.0.0.1');h.createServer().listen(0,'127.0.0.1')",
         )
         .unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -673,7 +700,7 @@ mod tests {
                 if manager.rows.iter().any(|r| {
                     r.path == path
                         && if active {
-                            r.ports == [port]
+                            r.ports.len() == 2 && r.ports.contains(&port)
                         } else {
                             r.ports.is_empty()
                         }

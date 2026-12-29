@@ -45,8 +45,8 @@ For other clients, select **Copy MCP config for another client**, or use this st
 | --- | --- | --- |
 | `list` | None | Project paths, branches, ports and whether Porty manages each server |
 | `start` | `path` | Starts a project's dev script and saves the project if it's new. Returns its ports and URLs once it listens |
-| `restart` | `path` | Restarts a server Porty started, or starts it if it's stopped. Returns its ports and URLs once it listens |
-| `stop` | `path` | Stops a server Porty started and waits for it to exit |
+| `restart` | `path` | Restarts a dev server, including one started outside Porty, or starts it if it's stopped. Returns its ports and URLs once it listens |
+| `stop` | `path` | Stops a dev server, including one started outside Porty, and waits for it to exit |
 | `open` | `path`, optional `port` | Opens a listening port in the default browser |
 
 Pass the absolute path of the folder that holds `package.json`. Start and restart wait up to 25 seconds for the server to listen. A server that exits first returns an error that points to the log.
@@ -55,4 +55,4 @@ Porty sends instructions to connected agents telling them to run dev servers thr
 
 ## Local access
 
-Only add or toggle projects whose scripts you trust. MCP can stop only servers started by Porty. Local processes running as your user can ask Porty to start the dev script of any folder with a `package.json`. Porty stores project paths, the local socket and combined server output in `~/Library/Application Support/Porty/`. The log may contain sensitive output and currently has no rotation.
+Only add or toggle projects whose scripts you trust. MCP can stop any dev server Porty lists, including ones started outside Porty. Local processes running as your user can ask Porty to start the dev script of any folder with a `package.json`. Porty stores project paths, the local socket and combined server output in `~/Library/Application Support/Porty/`. The log may contain sensitive output and currently has no rotation.

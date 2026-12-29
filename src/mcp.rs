@@ -63,9 +63,13 @@ fn wait_listening(path: &Path) -> Result<Value, String> {
     )
 }
 
-/// Stops a server Porty launched and waits for it to exit.
+/// Stops a dev server, whether Porty launched it or not, and waits for it to exit.
+/// A server started elsewhere is adopted, so `start` brings it back the same way.
 fn stop_and_wait(path: &Path) -> Result<(), String> {
-    send("stop", path, None)?;
+    let current = row(path)?.ok_or("Unknown project")?;
+    let external =
+        current["managed"] == false && current["ports"].as_array().is_some_and(|p| !p.is_empty());
+    send(if external { "stop_external" } else { "stop" }, path, None)?;
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
@@ -98,11 +102,10 @@ fn handle(op: &str, args: &Value) -> Result<Value, String> {
         }
         "restart" => {
             let current = row(&path)?;
-            if current.as_ref().is_some_and(|r| r["managed"] == true) {
+            if current.is_some_and(|r| {
+                r["managed"] == true || r["ports"].as_array().is_some_and(|p| !p.is_empty())
+            }) {
                 stop_and_wait(&path)?;
-            } else if current.is_some_and(|r| r["ports"].as_array().is_some_and(|p| !p.is_empty()))
-            {
-                return Err("This server was started outside Porty, so Porty can't stop it. Stop it where it was started, then call start.".into());
             }
             send("start", &path, None)?;
             wait_listening(&path)
@@ -164,11 +167,11 @@ fn tools() -> Value {
         ),
         (
             "restart",
-            "Restart a dev server Porty runs, or start it if it isn't running. Use this instead of killing and relaunching it in a shell. Returns the ports and URLs once it listens.",
+            "Restart a dev server, including one started outside Porty, or start it if it isn't running. Use this instead of killing and relaunching it in a shell. Returns the ports and URLs once it listens.",
         ),
         (
             "stop",
-            "Stop a dev server Porty started and wait for it to exit",
+            "Stop a dev server, including one started outside Porty, and wait for it to exit",
         ),
         ("open", "Open a listening port in the default browser"),
     ] {
