@@ -378,18 +378,18 @@ impl Manager {
         }
         if op == "stop_external" && !row.managed {
             let pid = *row.listeners.first().ok_or("Server already stopped")?;
-            if row.listeners.len() != 1 || row.ports.len() != 1 {
+            // One process may listen on several ports (an app plus its HMR or API socket).
+            if row.listeners.len() != 1 {
                 return Err(
                     "Multiple listeners share this folder. Stop them in your terminal.".into(),
                 );
             }
             let ports = row.ports.clone();
-            let plan = restart_plan(pid, path, ports[0]);
+            let plan = restart_plan(pid, path, &ports);
             let live = listeners()?.remove(path).ok_or("Server already stopped")?;
             if live.pids != [pid] || live.ports != ports {
                 return Err("Server changed. Try again.".into());
             }
-            // Only an explicit click can adopt a project. MCP cannot stop arbitrary listeners.
             if plan.direct.is_none() {
                 package(path).map_err(
                     |_| "Porty couldn't identify a restart command. The server is still running.",
@@ -474,7 +474,7 @@ impl Manager {
 }
 
 // Retain numeric port settings and narrowly recognized launch arguments only.
-fn restart_plan(pid: i32, path: &Path, port: u16) -> Restart {
+fn restart_plan(pid: i32, path: &Path, ports: &[u16]) -> Restart {
     let mut result = Restart::default();
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut data = vec![0u8; 1024 * 1024];
@@ -503,7 +503,9 @@ fn restart_plan(pid: i32, path: &Path, port: u16) -> Restart {
         .map(String::from_utf8_lossy)
         .collect::<Vec<_>>();
     if let [exe, script, flag] = args.as_slice()
-        && flag.as_ref() == format!("--port={port}")
+        && let Some(&port) = ports
+            .iter()
+            .find(|p| flag.as_ref() == format!("--port={p}"))
     {
         let exe = PathBuf::from(exe.as_ref());
         if exe.is_absolute()
@@ -652,7 +654,8 @@ mod tests {
         .unwrap();
         fs::write(
             path.join("server.js"),
-            "require('http').createServer().listen(+process.env.TEST_PORT,'127.0.0.1')",
+            // A second socket in the same process, like a dev server's HMR port.
+            "const h=require('http');h.createServer().listen(+process.env.TEST_PORT,'127.0.0.1');h.createServer().listen(0,'127.0.0.1')",
         )
         .unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -673,7 +676,7 @@ mod tests {
                 if manager.rows.iter().any(|r| {
                     r.path == path
                         && if active {
-                            r.ports == [port]
+                            r.ports.len() == 2 && r.ports.contains(&port)
                         } else {
                             r.ports.is_empty()
                         }
