@@ -323,7 +323,11 @@ impl Manager {
             return Ok(json!(self.rows));
         }
         if matches!(op, "add" | "adopt" | "remove") {
-            let path = path.canonicalize().map_err(|e| e.to_string())?;
+            // Saved paths are already canonical, so a project whose folder was deleted can still be removed.
+            let path = match path.canonicalize() {
+                Err(_) if op == "remove" => path.to_path_buf(),
+                found => found.map_err(|e| e.to_string())?,
+            };
             let mut next = self.saved.clone();
             if op != "remove" {
                 if op == "add" {
@@ -639,6 +643,26 @@ mod tests {
         if let Err(e) = outcome {
             std::panic::resume_unwind(e)
         }
+    }
+    #[test]
+    fn remove_project_whose_folder_was_deleted() {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("porty-remove-{}", std::process::id()));
+        let path = base.join("project");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(
+            path.join("package.json"),
+            r#"{"scripts":{"dev":"node x.js"}}"#,
+        )
+        .unwrap();
+        let mut manager = Manager::new(base.clone()).unwrap();
+        manager.action("add", &path, None).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+        manager.action("remove", &path, None).unwrap();
+        assert!(manager.saved.is_empty());
+        fs::remove_dir_all(base).unwrap();
     }
     #[test]
     fn external_server_round_trip() {
